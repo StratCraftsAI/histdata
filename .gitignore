@@ -1,0 +1,61 @@
+# Downloaded data (100GB+)
+downloads/
+
+# Generated output
+output/
+parquet/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+*.egg
+
+# Virtual environments
+histdata/
+.venv/
+venv/
+
+# Secrets / config
+.env
+config.json
+config copy.json
+
+# Legacy scripts (ClickHouse/Playwright era, not part of open-source tool)
+load_forex_data.py
+download_playwright.py
+validate_data.py
+test_forex_insert.py
+test_download_one_month.py
+delete_import_to_clickhouse_status.py
+cleanup_process_month.py
+export_tick_to_parquet.py
+run_forex_loads.sh
+requirements.txt
+
+# Logs
+*.log
+nohup.out
+app.log
+forex_load.log
+
+# Docs / tickets (internal)
+docs/
+
+# Test data
+test/
+
+# Claude
+CLAUDE.md
+
+# IDE
+.idea/
+.vscode/
+*.swp
+
+# OS
+.DS_Store
+Thumbs.db

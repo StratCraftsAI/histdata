@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "histdata-supplementary"
+version = "0.1.0"
+description = "Download and convert histdata.com Forex data to Parquet for StratCraft"
+requires-python = ">=3.10"
+dependencies = [
+    "requests>=2.31",
+    "pyarrow>=15.0",
+    "beautifulsoup4>=4.12",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.4",
+]
+
+[project.scripts]
+histdata = "histdata_supplementary.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["histdata_supplementary*"]
+
+[tool.ruff]
+line-length = 100
