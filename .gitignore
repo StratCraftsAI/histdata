@@ -45,8 +45,8 @@ forex_load.log
 # Docs / tickets (internal)
 docs/
 
-# Test data
-test/
+# Test artifacts (legacy)
+test/1.txt
 
 # Claude
 CLAUDE.md

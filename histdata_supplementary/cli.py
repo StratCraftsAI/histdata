@@ -9,6 +9,7 @@ from pathlib import Path
 
 import requests
 
+from .cleaner import clean_rows
 from .downloader import download_pair
 from .pairs import ALL_PAIRS, FOREX_PAIRS
 from .parser import parse_zip
@@ -32,6 +33,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--zip-dir", type=Path, default=Path("./downloads"))
     p.add_argument("--skip-download", action="store_true",
                    help="Skip download, only convert existing ZIPs")
+    p.add_argument("--no-clean", action="store_true",
+                   help="Skip post-download data cleaning (not recommended)")
     p.add_argument("-v", "--verbose", action="store_true")
     return p
 
@@ -70,6 +73,20 @@ def main(argv: list[str] | None = None) -> int:
             logger.debug("%s: %d rows from %s", pair, len(rows), zip_path.name)
 
         if all_rows:
+            if not args.no_clean and args.timeframe == "M1":
+                cleaned, report = clean_rows(all_rows, pair, interval_seconds=60)
+                if report.total_removed > 0:
+                    logger.info(
+                        "Cleaned %s: removed %d/%d bars "
+                        "(nonpositive=%d incoherent=%d range=%d scale_shift=%d "
+                        "revert_spike=%d foreign_block=%d)",
+                        pair, report.total_removed, report.rows_before,
+                        report.removed_nonpositive, report.removed_intrabar_incoherent,
+                        report.removed_intrabar_range, report.removed_scale_shift,
+                        report.removed_revert_spike, report.removed_foreign_block,
+                    )
+                all_rows = cleaned
+
             parquet_path = args.output_dir / f"{pair}_{args.timeframe}.parquet"
             write_parquet(all_rows, parquet_path)
             total_converted += 1
