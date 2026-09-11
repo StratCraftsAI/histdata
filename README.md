@@ -139,6 +139,35 @@ for zip_path in zips:
     write_parquet(rows, Path(f"./output/EURUSD_M1.parquet"))
 ```
 
+### Embedded workflow
+
+Applications that need the complete provider workflow can invoke the installed,
+versioned module instead of reconstructing archive discovery and download loops:
+
+```bash
+printf '%s' '{"version":1,"action":"download","symbol":"EURUSD","interval":"1m","startDate":"2020-01-01","endDate":"2020-12-31","archiveRoot":"./downloads"}' \
+  | python -m histdata_supplementary.workflow
+```
+
+The module reads one JSON request from standard input and writes newline-delimited
+JSON envelopes to standard output. A download emits one ordered `progress`
+envelope after each archive is durably downloaded or reused; its `archiveEvent`
+contains `action`, `archive`, `completed`, and `total`. Exactly one terminal
+`success` or `error` envelope follows all progress envelopes. The `range` action
+accepts `version`, `action`, `symbol`, and `interval`. The `download` action
+additionally requires `startDate`, `endDate`, and `archiveRoot`. Success results
+contain the selected archive actions and canonical UTC OHLCV rows; failures
+contain a stable error code and message.
+
+The workflow owns HistData M1 publication discovery, exact-window archive
+selection, ZIP validation, atomic acquisition, durable archive reuse, parsing,
+cleaning, and EST-to-UTC normalization. An embedding application initiates
+cancellation by terminating the owned workflow process with `SIGTERM`; the
+module converts that signal into the typed `cancelled` terminal error when the
+output pipe remains available. Callable integrations can pass `should_cancel`
+to `run_download_workflow`. Embedding applications retain ownership of product
+admission, task identity, cancellation state, and final data persistence.
+
 ### Read Output with pandas
 
 ```python

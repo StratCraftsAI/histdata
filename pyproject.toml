@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "histdata-supplementary"
-version = "0.1.0"
+version = "0.2.0"
 description = "Download and convert histdata.com Forex data to Parquet for StratCraft"
 requires-python = ">=3.10"
 dependencies = [
@@ -21,6 +21,7 @@ dev = [
 
 [project.scripts]
 histdata = "histdata_supplementary.cli:main"
+histdata-workflow = "histdata_supplementary.workflow:main"
 
 [tool.setuptools.packages.find]
 include = ["histdata_supplementary*"]

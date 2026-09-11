@@ -5,15 +5,17 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 import requests
 
 from .cleaner import clean_rows
+from .converter import write_parquet
 from .downloader import download_pair
 from .pairs import ALL_PAIRS, FOREX_PAIRS
-from .parser import parse_zip
-from .converter import write_parquet
+from .parser import OHLCVRow, parse_zip
+from .workflow import DownloadWorkflowRequest, run_download_workflow
 
 logger = logging.getLogger(__name__)
 
@@ -53,27 +55,65 @@ def main(argv: list[str] | None = None) -> int:
     else:
         pairs = FOREX_PAIRS
 
-    session = requests.Session()
     total_downloaded = 0
     total_converted = 0
+    session = requests.Session()
 
     for pair in pairs:
-        if not args.skip_download:
-            zips = download_pair(
-                pair, args.year_start, args.year_end, args.zip_dir,
-                timeframe=args.timeframe, session=session,
+        if not args.skip_download and args.timeframe == "M1":
+            result = run_download_workflow(
+                DownloadWorkflowRequest(
+                    symbol=pair,
+                    start_date=f"{args.year_start:04d}-01-01",
+                    end_date=f"{args.year_end:04d}-12-31",
+                    archive_root=args.zip_dir,
+                    clean=not args.no_clean,
+                )
             )
-            total_downloaded += len(zips)
-
-        zip_files = sorted(args.zip_dir.glob(f"{pair}_*_{args.timeframe}.zip"))
-        all_rows = []
-        for zip_path in zip_files:
-            rows = parse_zip(zip_path, timeframe=args.timeframe)
-            all_rows.extend(rows)
-            logger.debug("%s: %d rows from %s", pair, len(rows), zip_path.name)
+            total_downloaded += sum(
+                event.action == "downloaded" for event in result.archive_events
+            )
+            all_rows = [
+                OHLCVRow(
+                    timestamp=datetime.fromtimestamp(row.timestamp, timezone.utc),
+                    open=row.open,
+                    high=row.high,
+                    low=row.low,
+                    close=row.close,
+                    volume=row.volume,
+                )
+                for row in result.rows
+            ]
+        else:
+            if not args.skip_download:
+                downloaded = download_pair(
+                    pair,
+                    args.year_start,
+                    args.year_end,
+                    args.zip_dir,
+                    timeframe=args.timeframe,
+                    session=session,
+                )
+                total_downloaded += len(downloaded)
+            zip_files_by_name = {
+                path.name: path
+                for path in args.zip_dir.glob(f"{pair}_*_{args.timeframe}.zip")
+            }
+            zip_files_by_name.update({
+                path.name: path
+                for path in (args.zip_dir / pair / args.timeframe).glob(
+                    f"{pair}_*_{args.timeframe}.zip"
+                )
+            })
+            zip_files = [zip_files_by_name[name] for name in sorted(zip_files_by_name)]
+            all_rows = []
+            for zip_path in zip_files:
+                rows = parse_zip(zip_path, timeframe=args.timeframe)
+                all_rows.extend(rows)
+                logger.debug("%s: %d rows from %s", pair, len(rows), zip_path.name)
 
         if all_rows:
-            if not args.no_clean and args.timeframe == "M1":
+            if args.skip_download and not args.no_clean and args.timeframe == "M1":
                 cleaned, report = clean_rows(all_rows, pair, interval_seconds=60)
                 if report.total_removed > 0:
                     logger.info(
