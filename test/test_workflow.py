@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import io
 import json
+import multiprocessing
 import os
 import signal
+import time
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -175,6 +177,73 @@ def test_reuses_valid_archive_and_replaces_corrupt_archive_atomically(
     assert zipfile.ZipFile(corrupt).testzip() is None
     assert not list(directory.glob("*.partial*"))
     assert [event.action for event in result.archive_events] == ["reused", "downloaded"]
+
+
+def test_force_refresh_downloads_and_replaces_a_valid_archive(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    directory = tmp_path / "EURUSD" / "M1"
+    directory.mkdir(parents=True)
+    target = directory / "EURUSD_2000_M1.zip"
+    original = archive_bytes("20000101 000000")
+    replacement = archive_bytes("20000102 000000")
+    target.write_bytes(original)
+    calls: list[int] = []
+    install_download(monkeypatch, {2000: replacement}, calls)
+
+    result = workflow.run_download_workflow(
+        workflow.DownloadWorkflowRequest(
+            symbol="EURUSD",
+            start_date="2000-01-01",
+            end_date="2000-01-02",
+            archive_root=tmp_path,
+            force_refresh=True,
+        ),
+        session=Session([annual_link(2000)]),
+        now=datetime(2026, 9, 11, tzinfo=timezone.utc),
+    )
+
+    assert calls == [2000]
+    assert target.read_bytes() == replacement
+    assert result.archive_events == (
+        workflow.ArchiveEvent("downloaded", target.name, 1, 1),
+    )
+
+
+def test_two_processes_acquire_one_missing_archive_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    context = multiprocessing.get_context("fork")
+    calls = tmp_path / "download-calls"
+
+    def download_year(pair: str, year: int, output_dir: Path, **_kwargs: object) -> Path:
+        with calls.open("a", encoding="utf-8") as stream:
+            stream.write(f"{os.getpid()}\n")
+        time.sleep(0.2)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        target = output_dir / f"{pair}_{year}_M1.zip"
+        target.write_bytes(archive_bytes("20000101 000000"))
+        return target
+
+    monkeypatch.setattr(workflow, "download_year", download_year)
+
+    def run() -> None:
+        workflow.run_download_workflow(
+            request(tmp_path),
+            session=Session([annual_link(2000)]),
+            now=datetime(2026, 9, 11, tzinfo=timezone.utc),
+        )
+
+    processes = [context.Process(target=run) for _ in range(2)]
+    for process in processes:
+        process.start()
+    for process in processes:
+        process.join(5)
+
+    assert [process.exitcode for process in processes] == [0, 0]
+    assert calls.read_text(encoding="utf-8").splitlines().__len__() == 1
 
 
 def test_reuses_legacy_flat_archive_without_redownload(

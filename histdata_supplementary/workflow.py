@@ -10,8 +10,10 @@ import shutil
 import signal
 import sys
 import tempfile
+import time
 import zipfile
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -19,6 +21,7 @@ from typing import Any, Literal
 
 import requests
 from bs4 import BeautifulSoup
+from filelock import FileLock, Timeout
 
 from .cleaner import clean_rows
 from .downloader import download_month, download_year
@@ -34,6 +37,7 @@ M1_ARCHIVE_BASE_URL = (
 SOURCE_TIMEZONE = timezone(timedelta(hours=-5))
 MINIMUM_ARCHIVE_BYTES = 100
 SYMBOL_PATTERN = re.compile(r"^[A-Z0-9]{3,16}$")
+ARCHIVE_LOCK_POLL_SECONDS = 0.05
 
 
 class WorkflowError(RuntimeError):
@@ -66,6 +70,7 @@ class DownloadWorkflowRequest:
     archive_root: Path
     interval: str = M1_INTERVAL
     clean: bool = True
+    force_refresh: bool = False
 
 
 @dataclass(frozen=True)
@@ -221,6 +226,26 @@ def _should_refresh_month(path: Path, year: int, month: int, now: datetime) -> b
     )
 
 
+@contextmanager
+def _archive_lock(
+    target: Path,
+    should_cancel: Callable[[], bool] | None,
+):
+    """Hold one OS-backed lock for this canonical archive target."""
+    lock = FileLock(f"{target.resolve()}.lock")
+    while True:
+        _raise_if_cancelled(should_cancel)
+        try:
+            lock.acquire(timeout=0)
+            break
+        except Timeout:
+            time.sleep(ARCHIVE_LOCK_POLL_SECONDS)
+    try:
+        yield
+    finally:
+        lock.release()
+
+
 def _acquire_archive(
     target: Path,
     download: Any,
@@ -348,30 +373,32 @@ def run_download_workflow(
                 )
 
             download = download_monthly
-        legacy_target = request.archive_root / target.name
-        target_rows = _parse_valid_archive(target, symbol, year, month)
-        legacy_rows = (
-            None
-            if target_rows is not None
-            else _parse_valid_archive(legacy_target, symbol, year, month)
-        )
-        existing_path = target if target_rows is not None else legacy_target
-        existing_rows = target_rows if target_rows is not None else legacy_rows
-        refresh = (
-            month is not None
-            and _should_refresh_month(existing_path, year, month, current)
-        )
-        if existing_rows is not None and not refresh:
-            action: Literal["downloaded", "reused"] = "reused"
-            parsed_rows = existing_rows
-        else:
-            action, parsed_rows = _acquire_archive(
-                target,
-                download,
-                symbol=symbol,
-                year=year,
-                month=month,
+        with _archive_lock(target, should_cancel):
+            _raise_if_cancelled(should_cancel)
+            legacy_target = request.archive_root / target.name
+            target_rows = _parse_valid_archive(target, symbol, year, month)
+            legacy_rows = (
+                None
+                if target_rows is not None
+                else _parse_valid_archive(legacy_target, symbol, year, month)
             )
+            existing_path = target if target_rows is not None else legacy_target
+            existing_rows = target_rows if target_rows is not None else legacy_rows
+            refresh = (
+                month is not None
+                and _should_refresh_month(existing_path, year, month, current)
+            )
+            if existing_rows is not None and not refresh and not request.force_refresh:
+                action: Literal["downloaded", "reused"] = "reused"
+                parsed_rows = existing_rows
+            else:
+                action, parsed_rows = _acquire_archive(
+                    target,
+                    download,
+                    symbol=symbol,
+                    year=year,
+                    month=month,
+                )
         _raise_if_cancelled(should_cancel)
         source_rows.extend(parsed_rows)
         event = ArchiveEvent(action, target.name, completed, total_archives)
@@ -479,6 +506,9 @@ def execute_protocol_request(
                 "endTime": end_time,
             }
         if action == "download":
+            force_refresh = payload.get("forceRefresh", False)
+            if not isinstance(force_refresh, bool):
+                raise WorkflowError("invalid_request", "forceRefresh must be a boolean.")
             result = run_download_workflow(
                 DownloadWorkflowRequest(
                     symbol=symbol,
@@ -486,6 +516,7 @@ def execute_protocol_request(
                     start_date=_required_string(payload, "startDate"),
                     end_date=_required_string(payload, "endDate"),
                     archive_root=Path(_required_string(payload, "archiveRoot")),
+                    force_refresh=force_refresh,
                 ),
                 session=active_session,
                 now=now,
