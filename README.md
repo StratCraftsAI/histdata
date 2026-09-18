@@ -156,8 +156,9 @@ contains `action`, `archive`, `completed`, and `total`. Exactly one terminal
 `success` or `error` envelope follows all progress envelopes. The `range` action
 accepts `version`, `action`, `symbol`, and `interval`. The `download` action
 additionally requires `startDate`, `endDate`, and `archiveRoot`. Success results
-contain the selected archive actions and canonical UTC OHLCV rows; failures
-contain a stable error code and message.
+contain the requested date bounds, actual first and last returned timestamps,
+selected archive actions, and canonical UTC OHLCV rows; failures contain a
+stable error code and message.
 
 The workflow owns HistData M1 publication discovery, exact-window archive
 selection, ZIP validation, atomic acquisition, durable archive reuse, parsing,

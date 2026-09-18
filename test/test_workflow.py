@@ -639,6 +639,14 @@ def test_protocol_exposes_range_rows_archive_events_and_typed_failures(
             "total": 1,
         }
     ]
+    assert download_result["requestedBounds"] == {
+        "startDate": "2000-01-01",
+        "endDate": "2000-01-01",
+    }
+    assert download_result["sourceBounds"] == {
+        "firstTimestamp": 946702800,
+        "lastTimestamp": 946702800,
+    }
     assert download_result["rows"] == [{
         "timestamp": 946702800,
         "open": 1.1,
@@ -815,7 +823,7 @@ def test_public_cli_delegates_download_orchestration_to_workflow(
         requests.append(item)
         return workflow.DownloadWorkflowResult((
             workflow.WorkflowRow(946684800, 1.1, 1.2, 1.0, 1.15, 10.0),
-        ), ())
+        ), (), "2000-01-01", "2000-12-31")
 
     writes: list[tuple[list[OHLCVRow], Path]] = []
     monkeypatch.setattr(cli, "run_download_workflow", run)

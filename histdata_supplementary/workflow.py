@@ -87,6 +87,8 @@ class WorkflowRow:
 class DownloadWorkflowResult:
     rows: tuple[WorkflowRow, ...]
     archive_events: tuple[ArchiveEvent, ...]
+    requested_start_date: str
+    requested_end_date: str
 
 
 def resolve_m1_archives(session: requests.Session, symbol: str) -> ArchiveAvailability:
@@ -431,7 +433,12 @@ def run_download_workflow(
             ))
     bounded_rows.sort(key=lambda row: row.timestamp)
     _raise_if_cancelled(should_cancel)
-    return DownloadWorkflowResult(tuple(bounded_rows), tuple(events))
+    return DownloadWorkflowResult(
+        tuple(bounded_rows),
+        tuple(events),
+        request.start_date,
+        request.end_date,
+    )
 
 
 def _raise_if_cancelled(should_cancel: Callable[[], bool] | None) -> None:
@@ -447,9 +454,18 @@ def _required_string(payload: dict[str, Any], field: str) -> str:
 
 
 def _success_download(result: DownloadWorkflowResult) -> dict[str, Any]:
+    source_bounds = {
+        "firstTimestamp": result.rows[0].timestamp if result.rows else None,
+        "lastTimestamp": result.rows[-1].timestamp if result.rows else None,
+    }
     return {
         "version": PROTOCOL_VERSION,
         "outcome": "success",
+        "requestedBounds": {
+            "startDate": result.requested_start_date,
+            "endDate": result.requested_end_date,
+        },
+        "sourceBounds": source_bounds,
         "archiveEvents": [
             {
                 "action": event.action,
