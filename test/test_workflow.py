@@ -26,6 +26,13 @@ def archive_bytes(*timestamps: str) -> bytes:
     return buffer.getvalue()
 
 
+def archive_rows_bytes(*rows: str) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("DAT_ASCII_EURUSD_M1.csv", "\n".join(rows))
+    return buffer.getvalue()
+
+
 def archive_with_members(members: dict[str, str]) -> bytes:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w") as archive:
@@ -209,6 +216,71 @@ def test_force_refresh_downloads_and_replaces_a_valid_archive(
     assert result.archive_events == (
         workflow.ArchiveEvent("downloaded", target.name, 1, 1),
     )
+
+
+def test_deduplicates_overlapping_archives_with_later_archive_precedence(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    directory = tmp_path / "EURUSD" / "M1"
+    directory.mkdir(parents=True)
+    (directory / "EURUSD_2000_M1.zip").write_bytes(archive_rows_bytes(
+        "20000101 000000;1.1000;1.2000;1.0000;1.1500;10",
+    ))
+    (directory / "EURUSD_200001_M1.zip").write_bytes(archive_rows_bytes(
+        "20000101 000000;1.3000;1.4000;1.2000;1.3500;20",
+    ))
+    monkeypatch.setattr(
+        workflow,
+        "_selected_archives",
+        lambda *_args, **_kwargs: [(2000, None), (2000, 1)],
+    )
+
+    result = workflow.run_download_workflow(
+        request(tmp_path),
+        session=Session([annual_link(2000), monthly_link(2000, 1)]),
+        now=datetime(2026, 9, 11, tzinfo=timezone.utc),
+    )
+
+    assert [(row.timestamp, row.close, row.volume) for row in result.rows] == [
+        (946702800, 1.35, 20.0),
+    ]
+    assert result.quality_report.duplicates_removed == 1
+
+
+def test_protocol_reports_cleaning_and_deduplication_quality_counts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_download(monkeypatch, {2000: archive_rows_bytes(
+        "20000101 000000;1.1000;1.2000;1.0000;1.1500;10",
+        "20000101 000100;0.0000;0.0000;0.0000;0.0000;10",
+    )}, [])
+
+    result = workflow.execute_protocol_request({
+        "version": 1,
+        "action": "download",
+        "symbol": "EURUSD",
+        "interval": "1m",
+        "startDate": "2000-01-01",
+        "endDate": "2000-01-01",
+        "archiveRoot": str(tmp_path),
+    }, session=Session([annual_link(2000)]), now=datetime(2026, 9, 11, tzinfo=timezone.utc))
+
+    assert result["qualityReport"] == {
+        "sourceRows": 2,
+        "rowsAfterCleaning": 1,
+        "duplicatesRemoved": 0,
+        "outputRows": 1,
+        "cleaning": {
+            "nonpositive": 1,
+            "intrabarIncoherent": 0,
+            "intrabarRange": 0,
+            "scaleShift": 0,
+            "revertSpike": 0,
+            "foreignBlock": 0,
+        },
+    }
 
 
 def test_two_processes_acquire_one_missing_archive_once(
@@ -823,7 +895,13 @@ def test_public_cli_delegates_download_orchestration_to_workflow(
         requests.append(item)
         return workflow.DownloadWorkflowResult((
             workflow.WorkflowRow(946684800, 1.1, 1.2, 1.0, 1.15, 10.0),
-        ), (), "2000-01-01", "2000-12-31")
+        ), (), "2000-01-01", "2000-12-31", workflow.WorkflowQualityReport(
+            source_rows=1,
+            rows_after_cleaning=1,
+            duplicates_removed=0,
+            output_rows=1,
+            cleaning=workflow.CleanResult("EURUSD", 1, 1),
+        ))
 
     writes: list[tuple[list[OHLCVRow], Path]] = []
     monkeypatch.setattr(cli, "run_download_workflow", run)

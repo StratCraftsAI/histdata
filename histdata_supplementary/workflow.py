@@ -23,7 +23,7 @@ import requests
 from bs4 import BeautifulSoup
 from filelock import FileLock, Timeout
 
-from .cleaner import clean_rows
+from .cleaner import CleanResult, clean_rows
 from .downloader import download_month, download_year
 from .parser import OHLCVRow, parse_ascii_m1
 
@@ -84,11 +84,21 @@ class WorkflowRow:
 
 
 @dataclass(frozen=True)
+class WorkflowQualityReport:
+    source_rows: int
+    rows_after_cleaning: int
+    duplicates_removed: int
+    output_rows: int
+    cleaning: CleanResult
+
+
+@dataclass(frozen=True)
 class DownloadWorkflowResult:
     rows: tuple[WorkflowRow, ...]
     archive_events: tuple[ArchiveEvent, ...]
     requested_start_date: str
     requested_end_date: str
+    quality_report: WorkflowQualityReport
 
 
 def resolve_m1_archives(session: requests.Session, symbol: str) -> ArchiveAvailability:
@@ -412,14 +422,23 @@ def run_download_workflow(
     for row in source_rows:
         row.timestamp = row.timestamp.replace(tzinfo=SOURCE_TIMEZONE)
     _raise_if_cancelled(should_cancel)
-    cleaned_rows = (
-        clean_rows(source_rows, symbol, interval_seconds=60)[0]
-        if request.clean
-        else source_rows
-    )
+    if request.clean:
+        cleaned_rows, clean_result = clean_rows(source_rows, symbol, interval_seconds=60)
+    else:
+        cleaned_rows = source_rows
+        clean_result = CleanResult(
+            symbol=symbol,
+            rows_before=len(source_rows),
+            rows_after=len(source_rows),
+        )
     _raise_if_cancelled(should_cancel)
-    bounded_rows: list[WorkflowRow] = []
+    rows_by_timestamp: dict[int, OHLCVRow] = {}
     for row in cleaned_rows:
+        rows_by_timestamp[int(row.timestamp.timestamp())] = row
+    deduplicated_rows = [rows_by_timestamp[key] for key in sorted(rows_by_timestamp)]
+    duplicates_removed = len(cleaned_rows) - len(deduplicated_rows)
+    bounded_rows: list[WorkflowRow] = []
+    for row in deduplicated_rows:
         _raise_if_cancelled(should_cancel)
         timestamp = row.timestamp.astimezone(timezone.utc)
         if start <= timestamp < end:
@@ -438,6 +457,13 @@ def run_download_workflow(
         tuple(events),
         request.start_date,
         request.end_date,
+        WorkflowQualityReport(
+            source_rows=len(source_rows),
+            rows_after_cleaning=len(cleaned_rows),
+            duplicates_removed=duplicates_removed,
+            output_rows=len(bounded_rows),
+            cleaning=clean_result,
+        ),
     )
 
 
@@ -466,6 +492,22 @@ def _success_download(result: DownloadWorkflowResult) -> dict[str, Any]:
             "endDate": result.requested_end_date,
         },
         "sourceBounds": source_bounds,
+        "qualityReport": {
+            "sourceRows": result.quality_report.source_rows,
+            "rowsAfterCleaning": result.quality_report.rows_after_cleaning,
+            "duplicatesRemoved": result.quality_report.duplicates_removed,
+            "outputRows": result.quality_report.output_rows,
+            "cleaning": {
+                "nonpositive": result.quality_report.cleaning.removed_nonpositive,
+                "intrabarIncoherent": (
+                    result.quality_report.cleaning.removed_intrabar_incoherent
+                ),
+                "intrabarRange": result.quality_report.cleaning.removed_intrabar_range,
+                "scaleShift": result.quality_report.cleaning.removed_scale_shift,
+                "revertSpike": result.quality_report.cleaning.removed_revert_spike,
+                "foreignBlock": result.quality_report.cleaning.removed_foreign_block,
+            },
+        },
         "archiveEvents": [
             {
                 "action": event.action,
